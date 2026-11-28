@@ -118,3 +118,14 @@ Map readTaskResources(Path path) {
     disk_write_mb: scaled("wchar", 1024 * 1024)
   ]
 }
+
+// --- files in LaminDB -----------------------------------------------------------
+// with the nf-lamin plugin, an input can be given as a `lamin://` uri. such a
+// uri holds the uid of the artifact, so it tells which version of a file was used.
+
+// the uri of a file in LaminDB (`lamin://<instance>/artifact/<uid>`), null for
+// a file that comes from elsewhere
+String laminUri(path) {
+  def uri = path instanceof Path ? path.toUriString() : path?.toString()
+  uri?.startsWith("lamin://") ? uri : null
+}

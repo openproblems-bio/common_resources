@@ -42,9 +42,7 @@ def track(script):
   The run is labelled with the project of the task, which is created if needed.
   """
   check_instance()
-  project = ln.Project.filter(name=PROJECT).one_or_none()
-  if project is None:
-    project = ln.Project(name=PROJECT, url=REPO_URL).save()
+  project = get_project()
   # every task has its scripts at the same paths, so the task is part of the key
   ln.track(key=f"{TASK}/{script}", project=project)
   link_to_github(script)
@@ -63,6 +61,71 @@ def link_to_github(script):
   transform.reference = f"{REPO_URL}/blob/{commit}/{script}"
   transform.reference_type = "url"
   transform.save()
+
+
+def get_project():
+  """Get the project of the task, create it if needed."""
+  project = ln.Project.filter(name=PROJECT).one_or_none()
+  if project is None:
+    project = ln.Project(name=PROJECT, url=REPO_URL).save()
+  return project
+
+
+def component_source(target_dir):
+  """Describe what a built component runs: its arguments, engines and resource files.
+
+  This text is the source code of the transform of a component, so the component gets a new
+  version in LaminDB exactly when the text changes. Labels, descriptions and the commit the
+  component was built from are left out, so that they do not make it look changed.
+  """
+  target_dir = Path(target_dir)
+  config = yaml.safe_load((target_dir / ".config.vsh.yaml").read_text())
+  source_dir = REPO_ROOT / Path(config["build_info"]["config"]).parent
+  arguments = [
+    {key: arg[key] for key in ["name", "type", "direction", "required", "multiple", "default"] if key in arg}
+    for group in config.get("argument_groups", [])
+    for arg in group["arguments"]
+  ]
+  spec = {
+    "task": TASK,
+    "namespace": config["namespace"],
+    "name": config["name"],
+    "arguments": arguments,
+    "engines": config.get("engines", []),
+  }
+  parts = [yaml.safe_dump(spec, sort_keys=False)]
+  for resource in config.get("resources", []):
+    # resources are copied next to the built component, except for its script
+    file = target_dir / resource["path"]
+    if not file.exists():
+      file = source_dir / resource["path"]
+    parts.append(f"# --- {resource['path']}\n{file.read_text()}")
+  return "\n".join(parts)
+
+
+def register_components(target_dirs):
+  """Get or create the transform of each built component.
+
+  Returns the uid of each transform by `<namespace>/<name>`. A component that was registered
+  before gets the uid it had then, so a uid that differs from an earlier run means the
+  component changed.
+  """
+  from lamindb_setup.core.hashing import hash_string
+
+  check_instance()
+  project = get_project()
+  uids = {}
+  for target_dir in target_dirs:
+    config = yaml.safe_load((Path(target_dir) / ".config.vsh.yaml").read_text())
+    name = f"{config['namespace']}/{config['name']}"
+    key = f"{TASK}/{name}"
+    source = component_source(target_dir)
+    transform = ln.Transform.filter(key=key, hash=hash_string(source)).first()
+    if transform is None:
+      transform = ln.Transform(key=key, source_code=source, kind="script", description=config.get("label")).save()
+      transform.projects.add(project)
+    uids[name] = transform.uid
+  return uids
 
 
 def save_collection(output_dir, files, key, description):
