@@ -43,7 +43,8 @@ def track(script):
   check_instance()
   project = get_project()
   # every task has its scripts at the same paths, so the task is part of the key
-  ln.track(key=f"{TASK}/{script}", project=project)
+  # called from here, ln.track() would take this module as the source code of the script
+  ln.track(key=f"{TASK}/{script}", project=project, path=REPO_ROOT / script)
   link_to_github(script)
 
 
@@ -127,18 +128,27 @@ def register_components(target_dirs):
   return uids
 
 
+def save_artifact(path, key, description):
+  """Store `path` as an artifact under `key`, or get the one with the same key and content.
+
+  lamindb returns an artifact with the same content even if it has another key, which would
+  put a file under the wrong key in a collection. In that case a new artifact is made.
+  """
+  artifact = ln.Artifact(path, key=key, description=description, overwrite_versions=False)
+  if artifact.key != key:
+    artifact = ln.Artifact.filter(key=key, hash=artifact.hash).first() or ln.Artifact(
+      path, key=key, description=description, overwrite_versions=False, skip_hash_lookup=True
+    )
+  return artifact.save()
+
+
 def save_collection(output_dir, files, key, description):
   """Store each file as an artifact under `key` and group them in a collection with that key.
 
   Earlier versions keep their files, so a pinned version of the collection stays downloadable.
   """
   artifacts = [
-    ln.Artifact(
-      Path(output_dir) / file,
-      key=f"{key}/{file}",
-      description=f"{description}: {file}",
-      overwrite_versions=False,
-    ).save()
+    save_artifact(Path(output_dir) / file, key=f"{key}/{file}", description=f"{description}: {file}")
     for file in files
   ]
   collection = ln.Collection(artifacts, key=key, description=description).save()
