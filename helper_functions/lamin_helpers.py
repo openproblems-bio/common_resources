@@ -15,8 +15,6 @@ from pathlib import Path
 import lamindb as ln
 import yaml
 
-INSTANCE = "openproblems-bio/openproblems-staging"
-
 
 def git(*args):
   return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout.strip()
@@ -27,10 +25,11 @@ PROJECT_CONFIG = yaml.safe_load((REPO_ROOT / "_viash.yaml").read_text())
 TASK = PROJECT_CONFIG["name"]
 PROJECT = f"{PROJECT_CONFIG['organization']}/{TASK}"
 REPO_URL = PROJECT_CONFIG["links"]["repository"]
+INSTANCE = (REPO_ROOT / ".lamin" / "current_instance").read_text().strip()
 
 
 def check_instance():
-  """Make sure the .lamin dev-dir in the repo root selected the right instance."""
+  """Make sure lamindb connected to the instance in the .lamin directory, e.g. not to one set in the environment."""
   instance = ln.setup.settings.instance.slug
   if instance != INSTANCE:
     raise RuntimeError(f"Connected to '{instance}' instead of '{INSTANCE}'")
