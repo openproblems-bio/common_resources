@@ -151,6 +151,14 @@ def save_collection(output_dir, files, key, description):
     save_artifact(Path(output_dir) / file, key=f"{key}/{file}", description=f"{description}: {file}")
     for file in files
   ]
-  collection = ln.Collection(artifacts, key=key, description=description).save()
+  # lamindb would return a collection with the same content under another key, and give it
+  # this key, so look for one with this key and these artifacts instead
+  ids = {artifact.id for artifact in artifacts}
+  collection = next(
+    (c for c in ln.Collection.filter(key=key) if set(c.artifacts.values_list("id", flat=True)) == ids),
+    None,
+  )
+  if collection is None:
+    collection = ln.Collection(artifacts, key=key, description=description, skip_hash_lookup=True).save()
   print(f"lamin://{INSTANCE}/collection/{collection.uid}")
   return collection
