@@ -15,7 +15,7 @@ from pathlib import Path
 import lamindb as ln
 import yaml
 
-INSTANCE = "openproblems/data-dev"
+INSTANCE = "openproblems-bio/openproblems-staging"
 
 
 def git(*args):
