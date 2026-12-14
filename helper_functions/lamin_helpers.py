@@ -35,6 +35,9 @@ PROJECT = f"{PROJECT_CONFIG['organization']}/{TASK}"
 REPO_URL = PROJECT_CONFIG["links"]["repository"]
 DEFAULT_INSTANCE = (REPO_ROOT / ".lamin" / "current_instance").read_text().strip()
 INSTANCE = DEFAULT_INSTANCE
+# the public OpenProblems instance other repositories pin artifacts from; launching on it
+# always needs a release, even when it is the default instance of the repository
+PRODUCTION = "openproblems-bio/openproblems"
 
 # the de.NBI cluster, through Seqera
 SEQERA_WORKSPACE = "53907369739130"
@@ -246,13 +249,14 @@ class Revision:
 def checkout(revision):
   """Look up `revision`, a branch or tag of the repository on GitHub.
 
-  Call `connect()` first: only a release can run on an instance other than the default one.
+  Call `connect()` first: only a release can run on the production instance, or on an instance
+  other than the default one, since the Docker images of a moving branch cannot be rebuilt.
   """
   git("fetch", "--quiet", "origin", revision)
   commit = git("rev-parse", "FETCH_HEAD")
   version = str(yaml.safe_load(git("show", f"{commit}:_viash.yaml"))["version"])
   revision = Revision(name=revision, commit=commit, version=version)
-  if INSTANCE != DEFAULT_INSTANCE and revision.release is None:
+  if (INSTANCE == PRODUCTION or INSTANCE != DEFAULT_INSTANCE) and revision.release is None:
     raise ValueError(f"Only a release can run on '{INSTANCE}', not '{revision.name}' ({revision.version})")
   return revision
 
@@ -267,7 +271,10 @@ def make_parser(description):
   )
   parser.add_argument(
     "--instance",
-    help=f"the LaminDB instance to use (default: {DEFAULT_INSTANCE}); any other needs ALLOW_INSTANCE=1 and a release",
+    help=(
+      f"the LaminDB instance to use (default: {DEFAULT_INSTANCE}); any other needs ALLOW_INSTANCE=1, "
+      f"and running on '{PRODUCTION}' needs a release"
+    ),
   )
   parser.add_argument("--dry-run", action="store_true", help="show what would be launched or stored, without doing it")
   return parser
