@@ -342,9 +342,13 @@ def pipeline_transform(workflow, revision, create=True):
     version = revision.commit[:12]
   transform = ln.Transform.filter(key=key, version_tag=version).first()
   if transform is None and create:
+    # without `revises`, LaminDB hands back the latest transform of the key instead of making
+    # a new version, as these have no source code: the run would be tracked as an older commit
+    latest = ln.Transform.filter(key=key, is_latest=True).first()
     transform = ln.Transform(
       key=key,
       version_tag=version,
+      revises=latest,
       kind="pipeline",
       reference=f"{REPO_URL}/tree/{revision.commit}",
       reference_type="url",
