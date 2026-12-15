@@ -267,7 +267,8 @@ def checkout(revision):
   other than the default one, since the Docker images of a moving branch cannot be rebuilt.
   """
   git("fetch", "--quiet", "origin", revision)
-  commit = git("rev-parse", "FETCH_HEAD")
+  # an annotated tag is an object of its own: take the commit it points to
+  commit = git("rev-parse", "FETCH_HEAD^{commit}")
   version = str(yaml.safe_load(git("show", f"{commit}:_viash.yaml"))["version"])
   revision = Revision(name=revision, commit=commit, version=version)
   if (INSTANCE == PRODUCTION or INSTANCE != DEFAULT_INSTANCE) and revision.release is None:

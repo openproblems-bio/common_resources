@@ -136,6 +136,7 @@ def helpers(tmp_path, monkeypatch):
   git(origin, "checkout", "-q", "--orphan", "release/1.0.x")
   commits["v1.0.0"] = commit(origin, "1.0.0")
   git(origin, "tag", "v1.0.0")
+  git(origin, "tag", "-a", "-m", "the same release", "v1.0.0-annotated")
   git(origin, "checkout", "-q", "main")
 
   repo = tmp_path / "task_x"
@@ -208,6 +209,8 @@ def test_checkout_looks_up_a_branch_and_a_tag(helpers):
   assert (branch.commit, branch.version, branch.release) == (helpers.test.commits["build/main"], "build_main", None)
   tag = helpers.checkout("v1.0.0")
   assert (tag.commit, tag.version, tag.release) == (helpers.test.commits["v1.0.0"], "1.0.0", "v1.0")
+  # the commit of an annotated tag, not the tag object
+  assert helpers.checkout("v1.0.0-annotated").commit == helpers.test.commits["v1.0.0"]
 
 
 def test_production_only_takes_a_release(helpers, monkeypatch):
