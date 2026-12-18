@@ -105,6 +105,66 @@ class Project:
     return SimpleNamespace(one_or_none=lambda: None)
 
 
+class Artifact:
+  """A stand-in for ln.Artifact that keeps what was saved, with the path of a file as its content.
+
+  Like LaminDB, it gives a saved artifact with the same content back instead of a new one,
+  whatever its key or space, unless it is told to skip that lookup.
+  """
+
+  saved = []
+
+  def __init__(self, path, skip_hash_lookup=False, **fields):
+    same = [] if skip_hash_lookup else [a for a in Artifact.saved if a.hash == str(path)]
+    if same:
+      self.__dict__.update(same[0].__dict__)
+      return
+    self.__dict__.update(fields, hash=str(path), uid=f"artifact{len(Artifact.saved)}")
+
+  def save(self):
+    if all(a.uid != self.uid for a in Artifact.saved):
+      Artifact.saved.append(self)
+    return self
+
+  @classmethod
+  def filter(cls, **fields):
+    found = [a for a in cls.saved if all(getattr(a, name) == value for name, value in fields.items())]
+    return SimpleNamespace(first=lambda: found[0] if found else None)
+
+
+class Collection:
+  """A stand-in for ln.Collection that keeps what was saved, with the contents of its artifacts as its content."""
+
+  saved = []
+
+  def __init__(self, artifacts, **fields):
+    ids = [artifact.id for artifact in artifacts]
+    self.__dict__.update(fields, hash=str(sorted(artifact.hash for artifact in artifacts)))
+    self.uid = f"collection{len(Collection.saved)}"
+    self.artifacts = SimpleNamespace(values_list=lambda *args, **kwargs: ids)
+
+  def save(self):
+    Collection.saved.append(self)
+    return self
+
+  @classmethod
+  def filter(cls, **fields):
+    return Found(c for c in cls.saved if all(getattr(c, name) == value for name, value in fields.items()))
+
+
+class Found(list):
+  def first(self):
+    return self[0] if self else None
+
+
+def load():
+  """Load lamin_helpers in the repository of the current directory."""
+  spec = importlib.util.spec_from_file_location("lamin_helpers", MODULE)
+  module = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(module)
+  return module
+
+
 @pytest.fixture
 def helpers(tmp_path, monkeypatch):
   """lamin_helpers, loaded in a clone of a task repository with a build branch and a release."""
@@ -144,13 +204,15 @@ def helpers(tmp_path, monkeypatch):
   monkeypatch.chdir(repo)
 
   Transform.saved = []
+  Artifact.saved = []
+  Collection.saved = []
   ln = fake_lamindb(STAGING)
   ln.Transform = Transform
   ln.Project = Project
+  ln.Artifact = Artifact
+  ln.Collection = Collection
   monkeypatch.setitem(sys.modules, "lamindb", ln)
-  spec = importlib.util.spec_from_file_location("lamin_helpers", MODULE)
-  module = importlib.util.module_from_spec(spec)
-  spec.loader.exec_module(module)
+  module = load()
   module.test = SimpleNamespace(repo=repo, commits=commits, ln=ln)
   return module
 
@@ -158,6 +220,14 @@ def helpers(tmp_path, monkeypatch):
 def to_production(helpers, monkeypatch):
   monkeypatch.setenv("ALLOW_INSTANCE", "1")
   helpers.connect(PRODUCTION)
+
+
+def in_space(helpers, monkeypatch):
+  """Give the task a space, return its record in the instance."""
+  space = SimpleNamespace(name="Task X", uid="space1")
+  monkeypatch.setattr(helpers, "SPACE", space.name)
+  helpers.test.ln.Space = SimpleNamespace(get=lambda name: {space.name: space}[name])
+  return space
 
 
 # --- instances and revisions ---
@@ -313,6 +383,93 @@ def test_dry_run_launches_and_makes_nothing(helpers, monkeypatch, tmp_path):
   assert commands == []
   assert Transform.saved == []
   assert "transform_uid = '<not made yet>'" in config
+
+
+# --- the space of a task ---
+
+
+def test_reads_the_space_of_the_task(helpers):
+  # the instance, which has no spaces here, is not asked for one
+  assert helpers.SPACE is None
+  assert helpers.get_space() is None
+
+  config = helpers.test.repo / "_viash.yaml"
+  config.write_text(yaml.safe_dump({**yaml.safe_load(config.read_text()), "info": {"lamin_space": "Task X"}}))
+  assert load().SPACE == "Task X"
+
+
+def test_space_is_looked_up_in_the_chosen_instance(helpers, monkeypatch):
+  space = in_space(helpers, monkeypatch)
+  assert helpers.get_space() is space
+
+  helpers.test.ln.connect(PRODUCTION)
+  with pytest.raises(RuntimeError, match="instead of"):
+    helpers.get_space()
+
+
+def test_track_in_the_space_of_the_task(helpers, monkeypatch):
+  tracked = []
+  ln = helpers.test.ln
+  ln.track = lambda **kwargs: tracked.append(kwargs)
+  ln.context = SimpleNamespace(transform=SimpleNamespace(save=lambda: None))
+
+  helpers.track("scripts/x.py")
+  space = in_space(helpers, monkeypatch)
+  helpers.track("scripts/x.py")
+
+  assert [run["space"] for run in tracked] == [None, space]
+  assert tracked[1]["key"] == "task_x/scripts/x.py"
+  # a project that is made for the run is in the space as well
+  assert tracked[1]["project"].space is space
+
+
+def test_launch_in_the_space_of_the_task(helpers, monkeypatch, tmp_path):
+  space = in_space(helpers, monkeypatch)
+  _, config, params = launched(helpers, monkeypatch, tmp_path)
+
+  [transform] = Transform.saved
+  assert transform.space is space
+  # the space of the run, and of the storage location the outputs are published to
+  assert f"lamin {{ instance = '{STAGING}'; transform_uid = '{transform.uid}'; space_uid = 'space1' }}" in config
+  assert params["publish_dir"] == f"lamin://{STAGING}?space=space1&prefix=task_x/runs/run_1"
+
+
+def test_save_artifact_with_the_same_content(helpers, monkeypatch):
+  first = helpers.save_artifact("a.txt", "x/a.txt", "a")
+  assert helpers.save_artifact("a.txt", "x/a.txt", "a").uid == first.uid
+  # under another key it is another artifact, as LaminDB would give the first one back
+  other = helpers.save_artifact("a.txt", "y/a.txt", "a")
+  assert (other.key, first.key) == ("y/a.txt", "x/a.txt")
+
+  # and so it is in the space of the task, when the content is already outside of it
+  space = in_space(helpers, monkeypatch)
+  moved = helpers.save_artifact("a.txt", "x/a.txt", "a")
+  assert moved.uid not in (first.uid, other.uid)
+  assert (moved.key, moved.space) == ("x/a.txt", space)
+  assert helpers.save_artifact("a.txt", "x/a.txt", "a").uid == moved.uid
+  assert len(Artifact.saved) == 3
+
+
+def test_collect_in_the_space_of_the_task(helpers, monkeypatch):
+  key = "task_x/datasets/dev"
+  outside = [SimpleNamespace(id=1, hash="a"), SimpleNamespace(id=2, hash="b")]
+  first = helpers.collect(outside, key, "x")
+  assert first.space is None
+  assert helpers.collect(outside[::-1], key, "x") is first
+
+  # the same content in other artifacts, here those of the space: saved as a second
+  # collection, LaminDB would add them to the first one and give that back
+  space = in_space(helpers, monkeypatch)
+  inside = [SimpleNamespace(id=3, hash="a"), SimpleNamespace(id=4, hash="b")]
+  with pytest.raises(RuntimeError, match="collection0 has the key 'task_x/datasets/dev' and the same content"):
+    helpers.collect(inside, key, "x")
+  assert Collection.saved == [first]
+
+  # once the first one is deleted, or with other content
+  changed = helpers.collect([*inside, SimpleNamespace(id=5, hash="c")], key, "x")
+  assert (changed.key, changed.space) == (key, space)
+  Collection.saved = []
+  assert helpers.collect(inside, key, "x").space is space
 
 
 # --- datasets ---
