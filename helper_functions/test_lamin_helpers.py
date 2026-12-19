@@ -352,14 +352,18 @@ def test_pipeline_transform_of_a_moved_branch(helpers):
   assert helpers.pipeline_transform("run_benchmark", before) is first
 
 
-def launched(helpers, monkeypatch, tmp_path, **kwargs):
-  """Launch a workflow with the commands recorded instead of run, return (commands, config, params)."""
+def launched(helpers, monkeypatch, tmp_path, secrets=("LAMIN_BOT_API_KEY",), version="build_main", **kwargs):
+  """Launch a workflow with the commands recorded instead of run, return (commands, config, params).
+
+  `secrets` are those of the Seqera workspace.
+  """
   work_dir = tmp_path / "launch"
   work_dir.mkdir()
   monkeypatch.setattr(helpers.tempfile, "mkdtemp", lambda: str(work_dir))
+  monkeypatch.setattr(helpers, "workspace_secrets", lambda dry_run=False: list(secrets))
   commands = []
   monkeypatch.setattr(helpers.subprocess, "run", lambda command, **_: commands.append(command))
-  revision = helpers.Revision(name="build/main", commit="b" * 40, version="build_main")
+  revision = helpers.Revision(name="build/main", commit="b" * 40, version=version)
   helpers.launch("run_benchmark", {"param_list": [{"id": "a"}]}, "task_x/runs/run_1", revision, labels="task_x,full", **kwargs)
   return commands, (work_dir / "nextflow.config").read_text(), yaml.safe_load((work_dir / "params.yaml").read_text())
 
@@ -376,6 +380,48 @@ def test_launch_by_commit_with_its_transform(helpers, monkeypatch, tmp_path):
   assert f"lamin {{ instance = '{STAGING}'; transform_uid = '{transform.uid}' }}" in config
   assert config.startswith("// labels\n\n// lamin\n")
   assert params == {"param_list": [{"id": "a"}], "publish_dir": f"lamin://{STAGING}?prefix=task_x/runs/run_1"}
+
+
+@pytest.mark.parametrize(
+  "secrets, passed",
+  [
+    (["LAMIN_BOT_API_KEY"], "LAMIN_BOT_API_KEY"),
+    (["HF_TOKEN", "LAMIN_BOT_API_KEY"], "LAMIN_BOT_API_KEY,HF_TOKEN"),
+  ],
+)
+def test_launch_passes_hf_token_only_when_the_workspace_has_it(helpers, monkeypatch, tmp_path, secrets, passed):
+  [command], _, _ = launched(helpers, monkeypatch, tmp_path, secrets=secrets)
+  assert command[command.index("--workspace-secrets") + 1] == passed
+
+
+@pytest.mark.parametrize("version, pulls", [("build_main", True), ("1.0.0", False), ("1.0.0-rc1", False)])
+def test_branch_build_pulls_its_images_again(helpers, monkeypatch, tmp_path, version, pulls):
+  # a branch build pushes its images again under the same tag, a release under its version
+  _, config, _ = launched(helpers, monkeypatch, tmp_path, version=version)
+  assert ("docker { runOptions = '--pull=always' }" in config) == pulls
+
+
+def test_workspace_secrets(helpers, monkeypatch):
+  calls = []
+
+  def run(command, **_):
+    calls.append(command)
+    return subprocess.CompletedProcess(command, 0, stdout='{"workspaceRef": "x", "secrets": [{"name": "HF_TOKEN"}, {"name": "LAMIN_BOT_API_KEY"}]}')
+
+  monkeypatch.setattr(helpers.subprocess, "run", run)
+  assert helpers.workspace_secrets() == ["HF_TOKEN", "LAMIN_BOT_API_KEY"]
+  assert calls == [["tw", "-o", "json", "secrets", "list", "--workspace", helpers.SEQERA_WORKSPACE]]
+
+
+def test_workspace_secrets_without_tw(helpers, monkeypatch):
+  def run(command, **_):
+    raise FileNotFoundError(command[0])
+
+  monkeypatch.setattr(helpers.subprocess, "run", run)
+  # a dry run goes on without them, a launch needs them
+  assert helpers.workspace_secrets(dry_run=True) == []
+  with pytest.raises(FileNotFoundError):
+    helpers.workspace_secrets()
 
 
 def test_dry_run_launches_and_makes_nothing(helpers, monkeypatch, tmp_path):
