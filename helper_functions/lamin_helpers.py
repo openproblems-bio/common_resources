@@ -391,6 +391,20 @@ def pipeline_transform(workflow, revision, create=True):
   return transform
 
 
+def workspace_secrets(dry_run=False):
+  """The names of the secrets of the Seqera workspace. A dry run goes on without them if tw can't list them."""
+  try:
+    out = subprocess.run(
+      ["tw", "-o", "json", "secrets", "list", "--workspace", SEQERA_WORKSPACE],
+      check=True, capture_output=True, text=True,
+    ).stdout
+  except (OSError, subprocess.CalledProcessError):
+    if dry_run:
+      return []
+    raise
+  return [secret["name"] for secret in yaml.safe_load(out)["secrets"]]
+
+
 def launch(workflow, params, prefix, revision, *, labels, dry_run=False):
   """Launch `target/nextflow/workflows/<workflow>/main.nf` of `revision` on de.NBI through Seqera.
 
@@ -419,8 +433,14 @@ def launch(workflow, params, prefix, revision, *, labels, dry_run=False):
       (helpers_dir / "lamin_denbi.config").read_text(),
       "lamin { " + "; ".join(f"{name} = '{value}'" for name, value in settings.items()) + " }",
       f"trace {{ file = '{SCRATCH_DIR}/{prefix}/trace_{timestamp}.txt' }}",
+      # The images of a branch build (`build_main`) are pushed again under the same tag, and Docker
+      # on the workers keeps running the copy it has. Check the registry for a newer image (one
+      # request per task); a release has images tagged with its version, which stay put.
+      *([] if revision.release else ["docker { runOptions = '--pull=always' }"]),
     ])
   )
+  # HF_TOKEN is optional: only ask for it when the workspace has it
+  secrets = ["LAMIN_BOT_API_KEY", *(["HF_TOKEN"] if "HF_TOKEN" in workspace_secrets(dry_run) else [])]
   params_file = work_dir / "params.yaml"
   params_file.write_text(yaml.safe_dump({**params, "publish_dir": publish_dir}, sort_keys=False))
 
@@ -435,7 +455,7 @@ def launch(workflow, params, prefix, revision, *, labels, dry_run=False):
     "--params-file", str(params_file),
     "--config", str(config),
     "--labels", labels,
-    "--workspace-secrets", "LAMIN_BOT_API_KEY",
+    "--workspace-secrets", ",".join(secrets),
   ]
 
   ids = ", ".join(entry["id"] for entry in params.get("param_list", []))
