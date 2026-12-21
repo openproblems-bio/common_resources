@@ -352,7 +352,9 @@ def test_pipeline_transform_of_a_moved_branch(helpers):
   assert helpers.pipeline_transform("run_benchmark", before) is first
 
 
-def launched(helpers, monkeypatch, tmp_path, secrets=("LAMIN_BOT_API_KEY",), version="build_main", **kwargs):
+def launched(
+  helpers, monkeypatch, tmp_path, workflow="run_benchmark", secrets=("LAMIN_BOT_API_KEY",), version="build_main", **kwargs
+):
   """Launch a workflow with the commands recorded instead of run, return (commands, config, params).
 
   `secrets` are those of the Seqera workspace.
@@ -364,7 +366,7 @@ def launched(helpers, monkeypatch, tmp_path, secrets=("LAMIN_BOT_API_KEY",), ver
   commands = []
   monkeypatch.setattr(helpers.subprocess, "run", lambda command, **_: commands.append(command))
   revision = helpers.Revision(name="build/main", commit="b" * 40, version=version)
-  helpers.launch("run_benchmark", {"param_list": [{"id": "a"}]}, "task_x/runs/run_1", revision, labels="task_x,full", **kwargs)
+  helpers.launch(workflow, {"param_list": [{"id": "a"}]}, "task_x/runs/run_1", revision, labels="task_x,full", **kwargs)
   return commands, (work_dir / "nextflow.config").read_text(), yaml.safe_load((work_dir / "params.yaml").read_text())
 
 
@@ -380,6 +382,14 @@ def test_launch_by_commit_with_its_transform(helpers, monkeypatch, tmp_path):
   assert f"lamin {{ instance = '{STAGING}'; transform_uid = '{transform.uid}' }}" in config
   assert config.startswith("// labels\n\n// lamin\n")
   assert params == {"param_list": [{"id": "a"}], "publish_dir": f"lamin://{STAGING}?prefix=task_x/runs/run_1"}
+
+
+def test_launch_a_component(helpers, monkeypatch, tmp_path):
+  [command], _, _ = launched(helpers, monkeypatch, tmp_path, workflow="dataset_simulators/dyngen")
+
+  assert command[command.index("--main-script") + 1] == "target/nextflow/dataset_simulators/dyngen/main.nf"
+  [transform] = Transform.saved
+  assert transform.key == f"{REPO_URL}:target/nextflow/dataset_simulators/dyngen/main.nf"
 
 
 @pytest.mark.parametrize(

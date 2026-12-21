@@ -353,6 +353,16 @@ def check_key_length(key):
     )
 
 
+def main_script(workflow):
+  """The main script of a workflow, e.g. `run_benchmark`, or of a component, e.g. `dataset_simulators/dyngen`.
+
+  Viash exports every component as a Nextflow workflow as well, so a component can be launched
+  on its own: by `<namespace>/<name>`.
+  """
+  path = workflow if "/" in workflow else f"workflows/{workflow}"
+  return f"target/nextflow/{path}/main.nf"
+
+
 def pipeline_transform(workflow, revision, create=True):
   """Get or create the transform of a workflow at a revision, for nf-lamin to track its run with.
 
@@ -368,7 +378,7 @@ def pipeline_transform(workflow, revision, create=True):
   gives None.
   """
   check_instance()
-  key = f"{REPO_URL}:target/nextflow/workflows/{workflow}/main.nf"
+  key = f"{REPO_URL}:{main_script(workflow)}"
   version = revision.name if revision.release else f"{revision.name}@{revision.commit[:7]}"
   if len(version) > MAX_VERSION_LENGTH:
     version = revision.commit[:12]
@@ -406,7 +416,7 @@ def workspace_secrets(dry_run=False):
 
 
 def launch(workflow, params, prefix, revision, *, labels, dry_run=False):
-  """Launch `target/nextflow/workflows/<workflow>/main.nf` of `revision` on de.NBI through Seqera.
+  """Launch a workflow or component of `revision` on de.NBI through Seqera, see `main_script()`.
 
   The outputs are published by nf-lamin to the instance connected to, under `prefix`. The run
   and its outputs go to the space of the task. With `dry_run`, the config and params are written
@@ -449,7 +459,7 @@ def launch(workflow, params, prefix, revision, *, labels, dry_run=False):
     # the commit, so a branch that moves on can't run other code than what was looked at
     "--revision", revision.commit,
     "--pull-latest",
-    "--main-script", f"target/nextflow/workflows/{workflow}/main.nf",
+    "--main-script", main_script(workflow),
     "--workspace", SEQERA_WORKSPACE,
     "--compute-env", SEQERA_COMPUTE_ENV,
     "--params-file", str(params_file),
